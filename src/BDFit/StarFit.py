@@ -1677,150 +1677,92 @@ class StarFit:
 
         return np.array(x)
 
-    def _fit_lsq(self, template_grid, filter_mask=None,  subset=None, sys_err=None, apply_extcorr=False):
+    def _fit_lsq(self, template_grid, filter_mask=None, subset=None, sys_err=None, apply_extcorr=False):
+        '''Legacy entry point of the least-squares fit, kept for old scripts.
 
-        wave_lim = (self.min_wav, self.max_wav)
+        This used to be a separate, un-masked port of eazy-py's ``fit_phoenix_stars``. It computed the
+        systematic term as ``sys_err**max(fnu, 0)`` (a typo for ``sys_err*max(fnu, 0)``), and its subset
+        branch used ``sys_err*fnu`` without the positive-flux clip. Nothing in BDFit or the Euclid scripts
+        calls it (fit_catalog uses _fit_lsq_mask), so it now delegates to _fit_lsq_mask without template
+        band masking. ``filter_mask`` and ``apply_extcorr`` were never used and are ignored.
+        '''
+        return self._fit_lsq_mask(template_grid, filter_mask=None, subset=subset, sys_err=sys_err)
 
-        if sys_err is None:
-            sys_err = 0.0
+    def _fit_lsq_mask(self, template_grid, filter_mask=None, subset=None, sys_err=None, apply_extcorr=False,
+                      template_err=None, require_full_coverage=False):
+        '''Least-squares normalisation and chi2 of every template for every object.
 
-        star_flux = np.array(template_grid).T
-        self.NSTAR = star_flux.shape[1]
+        Uses self.fnu, self.efnu, self.ok_data and self.zp as set by fit_catalog. The fitted data are
+        fnu*zp, and the variance of band i is
 
-        fnu = self.fnu.copy()
-        efnu = self.efnu.copy()
+            sigma_i^2 = zp_i^2 * (efnu_i^2 + (sys_err*max(fnu_i, 0))^2 + (tef_i*max(fnu_i, 0))^2)
 
-        fnu[~self.ok_data] = -99 #np.ma.masked_array(self.fnu, mask=~self.ok_data)
-        efnu[~self.ok_data] = -99 #np.ma.masked_array(self.efnu, mask=~self.ok_data)
+        as in eazy-py (set_sys_err(positive=True) plus the template error function). tef is
+        ``template_err``: None, a per-band array (NFILT,), or a per-template array (NSTAR, NFILT).
+        Bands with no data (~ok_data) and bands outside a template's wavelength range
+        (filter_mask == 0) get zero weight. With require_full_coverage, a template that does not
+        cover every band an object has data in gets chi2 = NaN for that object.
 
-        # Least squares normalization of stellar templates
-        if subset is None:
-            # sys_error is used only where fnu is positive (like in EAZY)
-            _wht = 1/(efnu**2+(sys_err**np.maximum(fnu, 0.))**2)
-
-            _wht /= self.zp**2
-            _wht[(~self.ok_data) | (self.efnu <= 0)] = 0
-
-        else:
-            _wht = 1.0 / (
-                efnu[subset,:]**2 + (sys_err * fnu[subset,:])**2
-            )
-
-            _wht /= self.zp**2
-            _wht[(~self.ok_data[subset,:]) | (self.efnu[subset,:] <= 0)] = 0
-
-        # if we want to use this, will need to provide grid just for subset templates bands
-        #clip_filter = (self.pivot < wave_lim[0]) | (self.pivot > wave_lim[1])
-        #clip_filter = np.full(self.nusefilt, False, dtype=bool)
-
-        #if filter_mask is not None:
-        #        clip_filter &= filter_mask
-
-        #if filter_mask is not None:
-        #    _wht[:, filter_mask] = 0
-
-        if subset is None:
-            _num = np.dot(fnu * self.zp * _wht, star_flux)
-        else:
-            _num = np.dot(fnu[subset,:] * self.zp * _wht, star_flux)
-
-        #print(np.shape(_wht), np.shape(filter_mask), np.shape(template_grid), np.shape(star_flux), np.shape(_num))
-
-        _den= np.dot(1*_wht, star_flux**2)
-        _den[_den == 0] = 0
-        star_tnorm = _num/_den
-
-
-        # Chi-squared
-        star_chi2 = np.zeros(star_tnorm.shape, dtype=np.float32)
-        for i in tqdm(range(self.NSTAR), desc='Calculating chi2 for all templates...', disable=not self.verbose):
-            _m = star_tnorm[:,i:i+1]*star_flux[:,i]
-            if subset is None:
-                star_chi2[:,i] = np.sum(
-                    (fnu * self.zp - _m)**2 * _wht
-                , axis=1)
-            else:
-                star_chi2[:,i] = np.sum(
-                    (fnu[subset,:] * self.zp - _m)**2 * _wht
-                , axis=1)
-
-        # Mask rows where all elements are NaN
-        nan_rows = np.all(np.isnan(star_chi2), axis=1)
-        star_min_ix = np.full(star_chi2.shape[0], -1, dtype = int)
-        # Handle normally for valid rows
-        # Compute nanargmin only for valid rows
-        valid_rows = ~nan_rows
-        star_min_ix[valid_rows] = np.nanargmin(star_chi2[valid_rows], axis=1)
-        #star_min_ix = np.nanargmin(star_chi2, axis=1)
-        star_min_chi2 = np.nanmin(star_chi2, axis=1)
-
-        if subset is None:
-            star_min_chinu = star_min_chi2 / (self.nusefilt - 1)
-            '''star_gal_chi2 = (
-                (self.fnu * self.zp - self.fmodel)**2 *_wht
-            ).sum(axis=1)'''
-        else:
-            star_min_chinu = star_min_chi2 / (self.nusefilt[subset] - 1)
-            ''' star_gal_chi2 = (
-                (self.fnu[subset,:] * self.zp - self.fmodel[subset,:])**2 * _wht
-            ).sum(axis=1)
-            '''
-        if subset is None:
-            # Set attributes
-            self.star_tnorm = star_tnorm
-            self.star_chi2 = star_chi2
-            self.star_min_ix = star_min_ix
-            self.star_min_chi2 = star_min_chi2
-            self.star_min_chinu = star_min_chinu
-            #self.star_gal_chi2 = star_gal_chi2
-
-        result = dict(
-            subset = subset,
-            star_tnorm = star_tnorm,
-            star_chi2 = star_chi2,
-            star_min_ix = star_min_ix,
-            star_min_chi2 = star_min_chi2,
-            star_min_chinu = star_min_chinu,
-            #star_gal_chi2 = star_gal_chi2,
-        )
-
-        return result
-
-    def _fit_lsq_mask(self, template_grid, filter_mask=None, subset=None, sys_err=None, apply_extcorr=False):
-
-        wave_lim = (self.min_wav, self.max_wav)
-
+        ``subset`` selects objects (rows), not templates. Results for a subset are returned but not
+        stored on the instance.
+        '''
         sys_err = sys_err or 0.0
         star_flux = np.array(template_grid).T
         self.NSTAR = star_flux.shape[1]
 
+        zp_full = np.broadcast_to(self.zp, self.fnu.shape)
         fnu = self.fnu.copy() if subset is None else self.fnu[subset].copy()
         efnu = self.efnu.copy() if subset is None else self.efnu[subset].copy()
         ok_mask = self.ok_data if subset is None else self.ok_data[subset]
-        
-        fnu[~self.ok_data] = -99
-        efnu[~self.ok_data] = -99
+        zp = zp_full if subset is None else zp_full[subset]
 
-        # Base weights (unmasked by templates)
-        _base_wht = 1.0 / (efnu**2 + (sys_err * fnu)**2)
-        _base_wht /= self.zp**2
-        _base_wht[(~ok_mask) | (efnu <= 0)] = 0.0
+        fnu[~ok_mask] = -99
+        efnu[~ok_mask] = -99
+
+        # Systematic and template-error terms apply to positive fluxes only, as in EAZY.
+        fpos = np.maximum(fnu, 0.)
+        bad = (~ok_mask) | (efnu <= 0)
+
+        tef_band = tef_tmpl = None
+        if template_err is not None:
+            template_err = np.asarray(template_err, dtype=float)
+            if template_err.ndim == 1:
+                tef_band = template_err
+            else:
+                tef_tmpl = template_err
+                assert tef_tmpl.shape == (self.NSTAR, fnu.shape[1]), \
+                    f'template_err must be (NSTAR, NFILT) = {(self.NSTAR, fnu.shape[1])}, got {tef_tmpl.shape}'
+
+        # Base variance (before zp scaling) and weights. The default path (no template error)
+        # keeps the original operation order so default results are bit-identical.
+        _base_var = efnu**2 + (sys_err * fpos)**2
+        if tef_band is not None:
+            _base_var = _base_var + (tef_band[None, :] * fpos)**2
+        with np.errstate(divide='ignore', invalid='ignore'):
+            _base_wht = 1.0 / _base_var
+        _base_wht /= zp**2
+        _base_wht[bad] = 0.0
 
         template_mask = filter_mask.T if filter_mask is not None else None
-        star_chi2 = np.zeros((fnu.shape[0], self.NSTAR), dtype=np.float32)
 
         # Chi-squared calculation
         star_chi2 = np.zeros((fnu.shape[0], self.NSTAR), dtype=np.float32)
         star_tnorm = np.zeros((fnu.shape[0], self.NSTAR), dtype=np.float32)
 
         for i in tqdm(range(self.NSTAR), desc='Calculating chi2 for all templates...', disable=not self.verbose):
-            wht_i = _base_wht.copy()
+            if tef_tmpl is None:
+                wht_i = _base_wht.copy()
+            else:
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    wht_i = 1.0 / (_base_var + (tef_tmpl[i][None, :] * fpos)**2)
+                wht_i /= zp**2
+                wht_i[bad] = 0.0
             # Apply template-specific mask safely
             if template_mask is not None:
                 wht_i[:, template_mask[:, i] == 0] = 0.0
 
             # Compute normalizations for this specific template
-            num_i = np.sum(fnu * self.zp * wht_i * star_flux[:, i], axis=1)
+            num_i = np.sum(fnu * zp * wht_i * star_flux[:, i], axis=1)
             den_i = np.sum(wht_i * star_flux[:, i]**2, axis=1)
 
             # Safe division
@@ -1835,8 +1777,13 @@ class StarFit:
             _m = star_tnorm_i[:, np.newaxis] * star_flux[:, i]
 
             star_tnorm[:, i] = star_tnorm_i
-            star_chi2[:, i] = np.sum((fnu * self.zp - _m)**2 * wht_i, axis=1)
-            
+            star_chi2[:, i] = np.sum((fnu * zp - _m)**2 * wht_i, axis=1)
+
+            if require_full_coverage and template_mask is not None:
+                uncovered = (ok_mask & (template_mask[:, i] == 0)[None, :]).any(axis=1)
+                star_chi2[uncovered, i] = np.nan
+                star_tnorm[uncovered, i] = np.nan
+
         # Handle NaN rows
         nan_rows = np.all(np.isnan(star_chi2), axis=1)
         star_min_ix = np.full(star_chi2.shape[0], -1, dtype=int)
@@ -1845,11 +1792,13 @@ class StarFit:
         valid_rows = ~nan_rows
         if np.any(valid_rows):  # Check if there are any valid rows
             star_min_ix[valid_rows] = np.nanargmin(star_chi2[valid_rows], axis=1)
-            star_min_chi2 = np.nanmin(star_chi2, axis=1)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', RuntimeWarning)  # all-NaN rows -> NaN
+                star_min_chi2 = np.nanmin(star_chi2, axis=1)
         else:
             # If all rows are invalid, set everything to NaN
             star_min_chi2 = np.full(star_chi2.shape[0], np.nan)
-        
+
         # DOF = bands that actually carried weight in the best fit, minus the
         # normalisation. A band the template doesn't cover only drops out if the
         # source had data there, so count the overlap rather than subtracting every
@@ -1861,13 +1810,26 @@ class StarFit:
         dof = np.maximum(dof, 1)  # Ensure we don't divide by zero
         star_min_chinu = star_min_chi2 / dof
 
-        if subset is None:
-            # Set attributes
-            self.star_tnorm = star_tnorm
-            self.star_chi2 = star_chi2
-            self.star_min_ix = star_min_ix
-            self.star_min_chi2 = star_min_chi2
-            self.star_min_chinu = star_min_chinu
+        # Per-object quantities of the best template: bands used, their weights, and
+        # -2 ln L = chi2 + sum_i ln(2 pi sigma_i^2) over those bands (sigma in nJy, in the
+        # zp-scaled system), so fits with different error budgets can be compared.
+        used[~valid_rows] = False
+        if tef_tmpl is None:
+            best_wht = _base_wht
+        else:
+            best_tef = tef_tmpl[np.where(valid_rows, star_min_ix, 0)]
+            with np.errstate(divide='ignore', invalid='ignore'):
+                best_wht = 1.0 / (_base_var + (best_tef * fpos)**2)
+            best_wht /= zp**2
+            best_wht[bad] = 0.0
+        best_wht = np.where(used, best_wht, 0.0)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            log_var = np.where(used, np.log(2 * np.pi / np.where(used, best_wht, 1.0)), 0.0)
+        star_min_logdet = log_var.sum(axis=1)
+        star_min_logdet[~valid_rows] = np.nan
+        star_min_m2lnl = star_min_chi2.astype(float) + star_min_logdet
+        star_min_nband = used.sum(axis=1)
+        star_min_partial = valid_rows & (star_min_nband < ok_mask.sum(axis=1))
 
         result = dict(
             subset = subset,
@@ -1876,7 +1838,19 @@ class StarFit:
             star_min_ix = star_min_ix,
             star_min_chi2 = star_min_chi2,
             star_min_chinu = star_min_chinu,
+            star_min_m2lnl = star_min_m2lnl,
+            star_min_logdet = star_min_logdet,
+            star_min_nband = star_min_nband,
+            star_min_partial = star_min_partial,
+            star_min_weights = best_wht,
+            star_min_bandmask = used,
         )
+
+        if subset is None:
+            # Set attributes
+            for key, value in result.items():
+                if key != 'subset':
+                    setattr(self, key, value)
 
         return result
 
@@ -1924,26 +1898,42 @@ class StarFit:
                 catalogue_ids=None,
                 dump_fit_results=False,
                 dump_fit_results_path='fit_results.pkl',
-                flux_below_template_range_behaviour='zero'):
+                flux_below_template_range_behaviour='zero',
+                zp=None,
+                min_pc_err=0.0,
+                min_pc_err_mode='floor',
+                template_err=None,
+                require_full_coverage=False):
         '''
         Photometry function should be a function that returns the fluxes and flux errors to be fit. Or directly provide the fluxes and errors.
+
+        Error model. The fitted data are fnu*zp and the variance of band i is
+
+            sigma_i^2 = zp_i^2 * (efnu_i'^2 + (sys_err*max(fnu_i, 0))^2 + (tef_i*max(fnu_i, 0))^2)
+
+        where efnu' is efnu after the optional min_pc_err floor. This is the error model of eazy-py
+        (SYS_ERR via set_sys_err(positive=True), the template error function TEF, and the zero-points
+        ez.zp). All terms default to off, which gives the behaviour of earlier versions, except that
+        sys_err now applies to positive fluxes only, as in EAZY (it used to apply to |fnu|).
 
         Parameters
         ----------
         photometry_function : Callable
             Function that returns the fluxes and flux errors to be fit.
         bands : List[str]
-            List of bands to fit.
+            List of bands to fit. All per-band arrays below (zp, template_err) follow this order.
         photometry_function_kwargs : dict, optional
             Keyword arguments for the photometry function. The default is {}.
         libraries_to_fit : Union[str, List[str]], optional
             Libraries to fit. The default is 'all'.
         sys_err : float, optional
-            Systematic error to include in the fit. The default is None.
+            Fractional systematic error added in quadrature, sys_err*max(fnu, 0), as EAZY's SYS_ERR.
+            Negative fluxes get no systematic term. The default is None (no systematic error).
         filter_mask : np.ndarray, optional
-            Mask to apply to the filters. The default is None.
-        subset : np.ndarray, optional
-            Subset of templates to fit. The default is None.
+            Not used (the per-template band mask is built from the library wavelength ranges).
+        subset : array, optional
+            Boolean or index array selecting the OBJECTS (rows) to fit. Results for a subset are
+            returned but not stored on the instance. The default is None (all objects).
         fnu : np.ndarray, optional
             Fluxes to fit if not using photometry_function. The default is None.
         efnu : np.ndarray, optional
@@ -1956,15 +1946,53 @@ class StarFit:
             Path to dump the fit results. The default is 'fit_results.pkl'.
         flux_below_template_range_behaviour : str, optional
             Behaviour for fluxes in bands which fall below the minimum wavelength of the library for
-            that template. Options are 'clip' (don't fit bands below the minimum wavelength), 
-            or 'zero' (assume template flux below the minimum wavelength is zero, which can help 
+            that template. Options are 'clip' (don't fit bands below the minimum wavelength),
+            or 'zero' (assume template flux below the minimum wavelength is zero, which can help
             constrain fits for very low temperature templates). The default is 'zero'.
+        zp : array, optional
+            Multiplicative zero-point per band (EAZY's ez.zp), shape (NBAND,) or (NOBJ, NBAND), aligned
+            with ``bands``. Flux and error are both multiplied by it inside the fit, so passing zp is
+            equivalent to pre-multiplying fnu and efnu. The default is None (all ones).
+        min_pc_err : float, optional
+            Fractional error floor applied to efnu for positive fluxes with positive errors, before
+            sys_err and template_err. The default is 0 (off).
+        min_pc_err_mode : str, optional
+            'floor': efnu = max(efnu, min_pc_err*fnu), as EazyRunner(fit_min_pc_error=...) does by
+            default. 'quadrature': efnu = sqrt(efnu^2 + (min_pc_err*fnu)^2), as EazyRunner does with
+            add_min_flux_error_in_quadrature=True. The default is 'floor'.
+        template_err : array or callable, optional
+            Fractional template error added in quadrature as template_err*max(fnu, 0), like EAZY's TEF.
+            Either an array of shape (NBAND,) (the same for all templates), an array of shape
+            (NSTAR, NBAND), or a callable f(template_index) -> (NBAND,) array, where template_index is
+            the index into the combined grid of ``libraries_to_fit`` (use get_template_parameters(i)
+            to map it to a spectral type). Band order follows ``bands``. The default is None.
+        require_full_coverage : bool, optional
+            If True, a template whose wavelength range does not cover every band in which an object
+            has data gets chi2 = NaN (and tnorm = NaN) for that object, instead of being fitted on
+            the covered bands only. The default is False.
+
+        Returns
+        -------
+        dict, also set as attributes when subset is None:
+            star_tnorm, star_chi2 (NOBJ, NSTAR); star_min_ix, star_min_chi2, star_min_chinu (NOBJ), as before;
+            star_min_m2lnl : -2 ln L of the best template, chi2 + sum_i ln(2 pi sigma_i^2) over the bands
+                it used (sigma in nJy, zp-scaled); compares fits with different error models.
+            star_min_logdet : the sum_i ln(2 pi sigma_i^2) term alone.
+            star_min_nband : number of bands in the best template's chi2.
+            star_min_partial : True where the best template's chi2 used fewer bands than nusefilt
+                (bands with data outside its wavelength range were dropped).
+            star_min_weights, star_min_bandmask : (NOBJ, NFILT) weights 1/sigma^2 and band mask of the
+                best template, in self.bands_to_fit order.
         '''
 
         assert photometry_function is not None or (fnu is not None and efnu is not None), 'Provide either a photometry function or fluxes and errors.'
 
         if bands == 'internal':
             bands = self.model_filters
+        # Work on a copy: unrecognised bands are removed below, which used to edit the caller's list
+        # (and self.model_filters when bands='internal').
+        bands = list(bands)
+        assert min_pc_err_mode in ('floor', 'quadrature'), "min_pc_err_mode must be 'floor' or 'quadrature'."
 
 
         if photometry_function is not None:
@@ -1980,6 +2008,8 @@ class StarFit:
         assert type(efnu) is u.Quantity, 'Errors must be astropy Quantities.'
 
         self.catalogue_ids = catalogue_ids
+        if subset is None:
+            self.eazy_comparison = None  # set again by fit_like_eazy after this call
         if catalogue_ids is not None:
             assert len(catalogue_ids) == len(fnu), 'Catalogue IDs must be the same length as the fluxes.'
 
@@ -1997,10 +2027,14 @@ class StarFit:
 
         fitted_bands = []
         phot_bands = []
+        # input column of each entry of phot_bands (columns of unrecognised bands are skipped,
+        # so phot_bands positions are not input column positions once a band is removed)
+        phot_cols = []
         band_idx = []
         band_compar_dict = {}
         to_remove = []
-        for band in bands:
+        n_input_bands = len(bands)
+        for col, band in enumerate(bands):
             if band not in self.model_filters:
                 # check all filters in split_model_filters are unique
                 #if len(split_model_filters) != len(set(split_model_filters)):
@@ -2019,6 +2053,7 @@ class StarFit:
                     self.filter_instruments[band] = self.filter_instruments[full_band]
                     band_compar_dict[band] = full_band
                     phot_bands.append(full_band)
+                    phot_cols.append(col)
                     fitted_bands.append(full_band)
                     band_idx.append(match_idx)
                 else:
@@ -2027,6 +2062,7 @@ class StarFit:
                     to_remove.append(band)
             else:
                 phot_bands.append(band)
+                phot_cols.append(col)
                 fitted_bands.append(band)
                 band_compar_dict[band] = band
                 #print(f'Found {band}')
@@ -2096,7 +2132,9 @@ class StarFit:
         phot_to_model_order = np.array(
             [phot_bands.index(band) for band in self.bands_to_fit]
         )
-        idxs = phot_to_model_order
+        # Input column of each fitted band (identical to phot_to_model_order unless a band was removed).
+        idxs = np.array([phot_cols[j] for j in phot_to_model_order])
+        self.fit_input_columns = idxs
 
         total_filter_mask = np.ones_like(self.reduced_template_grid, dtype=bool)
         for library in libraries_to_fit:
@@ -2114,15 +2152,41 @@ class StarFit:
         self.fnu = self.fnu[:, idxs]
         self.efnu = self.efnu[:, idxs]
         ok_data = np.isfinite(self.fnu) & np.isfinite(self.efnu) & (self.efnu > 0)
-        self.zp = np.ones_like(self.fnu)
+        if zp is None:
+            self.zp = np.ones_like(self.fnu)
+        else:
+            zp_arr = np.atleast_2d(np.asarray(zp, dtype=float))
+            assert zp_arr.shape[-1] == n_input_bands, f'zp must have one entry per band ({n_input_bands}), got {zp_arr.shape[-1]}.'
+            assert np.all(np.isfinite(zp_arr)) and np.all(zp_arr > 0), 'zp must be finite and positive.'
+            self.zp = np.broadcast_to(zp_arr[:, idxs], self.fnu.shape).astype(float).copy()
+        if min_pc_err and min_pc_err > 0:
+            # Same definition as EazyRunner.collect_photometry: positive fluxes with positive errors only.
+            with np.errstate(invalid='ignore'):
+                floor_ok = ok_data & (self.fnu > 0)
+            if min_pc_err_mode == 'floor':
+                self.efnu[floor_ok] = np.maximum(self.efnu[floor_ok], min_pc_err * self.fnu[floor_ok])
+            else:
+                self.efnu[floor_ok] = np.sqrt(self.efnu[floor_ok]**2 + (min_pc_err * self.fnu[floor_ok])**2)
         self.ok_data = ok_data
         self.nusefilt = self.ok_data.sum(axis=1)
 
         assert len(self.bands_to_fit) == self.NFILT, f'Number of bands to fit does not match number of bands in fluxes: {len(self.bands_to_fit)} != {self.NFILT}'
 
-        # Check that all bands are in the model_filters
+        tef = None
+        if template_err is not None:
+            nstar = self.reduced_template_grid.shape[0]
+            if callable(template_err):
+                tef = np.array([np.asarray(template_err(i), dtype=float) for i in range(nstar)])
+            else:
+                tef = np.asarray(template_err, dtype=float)
+            assert tef.shape[-1] == n_input_bands, f'template_err must have one entry per band ({n_input_bands}), got shape {tef.shape}.'
+            assert tef.ndim == 1 or tef.shape == (nstar, n_input_bands), f'template_err must be (NBAND,) or (NSTAR, NBAND) = ({nstar}, {n_input_bands}), got {tef.shape}.'
+            assert np.all(np.isfinite(tef)) and np.all(tef >= 0), 'template_err must be finite and >= 0.'
+            tef = tef[..., idxs]
+        self.template_err = tef
 
-        fit_results = self._fit_lsq_mask(self.reduced_template_grid, filter_mask=total_filter_mask, subset=subset, sys_err=sys_err)
+        fit_results = self._fit_lsq_mask(self.reduced_template_grid, filter_mask=total_filter_mask, subset=subset, sys_err=sys_err,
+                                         template_err=tef, require_full_coverage=require_full_coverage)
 
         if dump_fit_results:
             keys_to_dump = ['fnu', 'efnu', 'zp', 'ok_data', 'nusefilt', 'bands_to_fit', 'catalogue_ids', 'mask']
@@ -2143,6 +2207,183 @@ class StarFit:
                 pickle.dump(dump_dict, f, protocol=5) # Efficient binary protocol for large files
 
         return fit_results
+
+    def fit_like_eazy(self, ez, band_map, idx=None, mw='eazy', template_err=None,
+                      require_full_coverage=False, check_efnu=True, **fit_kwargs):
+        '''Fit the dwarf templates to exactly the data and error model an eazy-py PhotoZ object fitted,
+        and cross-evaluate the dwarf and galaxy models under both sets of weights.
+
+        Data. EAZY fits fnu*ext_redden*zp with errors efnu*ext_redden*zp, where efnu already holds
+        SYS_ERR*max(fnu, 0) in quadrature (set_sys_err at load), against a template grid reddened by
+        MW_EBV. This method passes fnu*ext_redden and efnu_orig*ext_redden to fit_catalog with
+        zp = ez.zp and sys_err = SYS_ERR, so SYS_ERR enters once and only for positive fluxes (eazy's own
+        fit_phoenix_stars adds it a second time). The same objects (all rows, or ``idx``) and bands
+        (ez.f_numbers, mapped to BDFit band names by ``band_map``) and ez.ok_data are used. Fluxes are
+        converted from the catalogue unit (PRIOR_ABZP) to nJy.
+
+        Milky Way extinction. ``mw='eazy'`` (default): the dwarfs see the data in the system EAZY's chi2
+        used, fnu*ext_redden, i.e. the catalogue as observed if CAT_HAS_EXTCORR is false, re-reddened by
+        MW_EBV if it is true; the dwarf templates are not reddened (dwarfs in front of the dust, as eazy's
+        fit_phoenix_stars default apply_extcorr=False). ``mw='behind_dust'``: the dwarf templates are
+        reddened by the full MW_EBV column (ez.ext_corr), implemented by dividing data and errors by
+        ext_corr, which gives the same chi2. With MW_EBV = 0 (EazyRunner, which de-reddens the catalogue
+        per object before EAZY) ext_corr = ext_redden = 1 and the two are identical: the dwarfs then see the
+        de-reddened catalogue, exactly as EAZY does.
+
+        Parameters
+        ----------
+        ez : eazy.photoz.PhotoZ
+            After PhotoZ initialisation; for the cross-evaluations also after ez.fit_catalog (or
+            fit_at_zbest), which sets zbest and fmodel. Without them the galaxy columns are NaN.
+        band_map : dict
+            EAZY filter number (int, or 'F<n>') -> BDFit band name (e.g. 'NISP.H'). Every ez.f_numbers entry
+            must be mapped to a band BDFit knows.
+        idx : array, optional
+            Boolean or index array of the ez rows to fit. The default is all rows.
+        mw : str
+            'eazy' or 'behind_dust', see above.
+        template_err : array or callable, optional
+            Dwarf template error, as in fit_catalog (band order = ez.f_numbers order). EAZY's TEF is not
+            applied to the dwarfs; it is used only for the EAZY-weight cross-evaluations.
+        require_full_coverage : bool
+            As in fit_catalog.
+        check_efnu : bool
+            Warn if ez.efnu differs from sqrt(efnu_orig^2 + (SYS_ERR*max(fnu, 0))^2) (e.g. after
+            ez.error_residuals()); the dwarf fit then does not see the errors EAZY fitted with.
+        **fit_kwargs
+            Passed to fit_catalog (libraries_to_fit, flux_below_template_range_behaviour, min_pc_err, ...).
+            Do not pass min_pc_err for EAZY catalogues that already carry the floor (EazyRunner applies it
+            to the catalogue before EAZY sees it).
+
+        Returns
+        -------
+        dict with the fit_catalog results plus, per object (all chi2 and -2 ln L evaluated in the EAZY
+        system, nJy, over the bands of the best dwarf template's chi2: ez.ok_data and inside its wavelength
+        range; -2 ln L = chi2 + sum ln(2 pi sigma^2) over those bands):
+            bd_chi2, bd_m2lnl                     best dwarf model, dwarf weights (= star_min_chi2 / m2lnl)
+            gal_chi2_bdweights, gal_m2lnl_bdweights  EAZY best-fit model (ez.fmodel), dwarf weights
+                                                  (analogue of eazy's star_gal_chi2 without the double SYS_ERR)
+            bd_chi2_eazyweights, bd_m2lnl_eazyweights  best dwarf model (its own normalisation), EAZY weights:
+                                                  ez.efnu*ext_redden*zp plus TEF(zbest)*max(data, 0) in quadrature
+            gal_chi2_eazyweights, gal_m2lnl_eazyweights  EAZY model, EAZY weights (equals ez.chi2_best when
+                                                  the dwarf template covers every band)
+            ez_chi2_best                          ez.chi2_best as stored
+            nband, partial                        bands in the comparison; best dwarf template dropped bands
+            gal_ok                                EAZY fitted the object (zbest inside the z grid)
+        and metadata: bands (BDFit names, fitted order), f_numbers (same order), columns (index into ez
+        filters), rows, mw, to_njy. Also stored as self.eazy_comparison.
+        '''
+        f_numbers = [int(f) for f in np.atleast_1d(ez.f_numbers)]
+        bands, missing = [], []
+        for f in f_numbers:
+            band = band_map.get(f, band_map.get(f'F{f}', band_map.get(str(f))))
+            if band is None:
+                missing.append(f)
+            bands.append(band)
+        if missing:
+            raise KeyError(f'band_map has no BDFit band for EAZY filters {missing}.')
+
+        nobj = ez.fnu.shape[0]
+        rows = np.arange(nobj) if idx is None else np.arange(nobj)[np.asarray(idx)]
+        to_njy = 10 ** (-0.4 * (float(ez.param['PRIOR_ABZP']) - 31.4))
+        zp = np.asarray(ez.zp, dtype=float)
+        ext_redden = np.asarray(ez.ext_redden, dtype=float)
+        ext_corr = np.asarray(ez.ext_corr, dtype=float)
+        sys_err = float(ez.param['SYS_ERR'] or 0.0)
+        if mw not in ('eazy', 'behind_dust'):
+            raise ValueError("mw must be 'eazy' or 'behind_dust'.")
+
+        ok = np.asarray(ez.ok_data[rows], dtype=bool)
+        fnu_raw = np.asarray(ez.fnu[rows], dtype=float)
+        efnu_orig = np.asarray(ez.efnu_orig[rows], dtype=float)
+
+        if check_efnu:
+            recon = np.sqrt(efnu_orig**2 + (sys_err * np.maximum(fnu_raw, 0.))**2)
+            ez_efnu = np.asarray(ez.efnu[rows], dtype=float)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                rel = np.abs(recon - ez_efnu) / ez_efnu
+            if np.any(ok & (rel > 1e-4)):
+                warnings.warn('ez.efnu differs from efnu_orig + SYS_ERR (e.g. after error_residuals); the dwarf '
+                              'fit uses efnu_orig + SYS_ERR, the EAZY-weight columns use ez.efnu.')
+
+        # Data in the system EAZY's chi2 used, before zp (zp is passed to fit_catalog).
+        fnu = fnu_raw * ext_redden
+        efnu = efnu_orig * ext_redden
+        if mw == 'behind_dust':
+            fnu = fnu / ext_corr
+            efnu = efnu / ext_corr
+        fnu[~ok] = np.nan
+        efnu[~ok] = np.nan
+
+        ids = None
+        if getattr(ez, 'OBJID', None) is not None:
+            ids = np.asarray(ez.OBJID)[rows]
+        ids = fit_kwargs.pop('catalogue_ids', ids)
+
+        fit_results = self.fit_catalog(fnu=fnu * to_njy * u.nJy, efnu=efnu * to_njy * u.nJy, bands=bands,
+                                       zp=zp, sys_err=sys_err, template_err=template_err,
+                                       require_full_coverage=require_full_coverage, catalogue_ids=ids,
+                                       **fit_kwargs)
+        if len(self.bands_to_fit) != len(f_numbers):
+            raise ValueError(f'Only {len(self.bands_to_fit)} of the {len(f_numbers)} EAZY bands could be fitted '
+                             f'({self.bands_to_fit}); check band_map against StarFit.model_filters.')
+
+        cols = np.asarray(self.fit_input_columns)
+        best = self.star_min_ix
+        valid = best >= 0
+        mask = self.star_min_bandmask                       # (N, NFILT) bands of the best dwarf chi2
+        scale = (ext_corr[cols] if mw == 'behind_dust' else np.ones(len(cols)))[None, :]
+
+        # EAZY-system data and the two models, in nJy and fitted-band order.
+        data = (fnu_raw * ext_redden * zp)[:, cols] * to_njy
+        grid = self.reduced_template_grid                    # (NSTAR, NFILT)
+        tn = np.where(valid, self.star_tnorm[np.arange(len(rows)), np.where(valid, best, 0)], np.nan)
+        m_bd = tn[:, None].astype(float) * grid[np.where(valid, best, 0)] * scale
+        with np.errstate(divide='ignore', invalid='ignore'):
+            var_bd = np.where(mask, 1.0 / self.star_min_weights, np.nan) * scale**2
+
+        zbest = getattr(ez, 'zbest', None)
+        fmodel = getattr(ez, 'fmodel', None)
+        if zbest is not None and fmodel is not None:
+            zb = np.asarray(zbest, dtype=float)[rows]
+            gal_ok = (zb > ez.zgrid[0]) & (zb < ez.zgrid[-1])
+            m_gal = np.asarray(fmodel, dtype=float)[rows][:, cols] * to_njy
+            fcorr = fnu_raw * ext_redden * zp
+            tef = np.asarray(ez.TEF(np.where(gal_ok, zb, ez.zgrid[1])[:, None]), dtype=float)
+            var_ez = ((np.asarray(ez.efnu[rows], dtype=float) * ext_redden * zp)**2
+                      + (tef * np.maximum(fcorr, 0.))**2)[:, cols] * to_njy**2
+            ez_chi2_best = np.asarray(ez.chi2_best, dtype=float)[rows]
+        else:
+            warnings.warn('ez has no zbest/fmodel (run ez.fit_catalog first); galaxy columns are NaN.')
+            gal_ok = np.zeros(len(rows), dtype=bool)
+            m_gal = np.full(data.shape, np.nan)
+            var_ez = np.full(data.shape, np.nan)
+            ez_chi2_best = np.full(len(rows), np.nan)
+
+        def _chi2_m2lnl(model, var, rows_ok):
+            with np.errstate(divide='ignore', invalid='ignore'):
+                chi2 = np.where(mask, (data - model)**2 / var, 0.0).sum(axis=1)
+                logdet = np.where(mask, np.log(2 * np.pi * var), 0.0).sum(axis=1)
+            chi2 = np.where(rows_ok, chi2, np.nan)
+            return chi2, np.where(rows_ok, chi2 + logdet, np.nan)
+
+        bd_chi2, bd_m2lnl = _chi2_m2lnl(m_bd, var_bd, valid)
+        gal_chi2_bdw, gal_m2lnl_bdw = _chi2_m2lnl(m_gal, var_bd, valid & gal_ok)
+        bd_chi2_ezw, bd_m2lnl_ezw = _chi2_m2lnl(m_bd, var_ez, valid & gal_ok)
+        gal_chi2_ezw, gal_m2lnl_ezw = _chi2_m2lnl(m_gal, var_ez, valid & gal_ok)
+
+        out = dict(fit_results)
+        out.update(
+            bd_chi2=bd_chi2, bd_m2lnl=bd_m2lnl,
+            gal_chi2_bdweights=gal_chi2_bdw, gal_m2lnl_bdweights=gal_m2lnl_bdw,
+            bd_chi2_eazyweights=bd_chi2_ezw, bd_m2lnl_eazyweights=bd_m2lnl_ezw,
+            gal_chi2_eazyweights=gal_chi2_ezw, gal_m2lnl_eazyweights=gal_m2lnl_ezw,
+            ez_chi2_best=ez_chi2_best, nband=self.star_min_nband, partial=self.star_min_partial,
+            gal_ok=gal_ok, bands=list(self.bands_to_fit), f_numbers=[f_numbers[c] for c in cols],
+            columns=cols, rows=rows, mw=mw, to_njy=to_njy,
+        )
+        self.eazy_comparison = out
+        return out
 
     def get_catalog_physical_params(self):
         assert hasattr(self, 'star_tnorm'), 'Fit the catalogue first.'
@@ -2310,7 +2551,12 @@ class StarFit:
         self,
         save_path: Optional[str] = None,
         meta_names: Optional[List[str]] = model_param_names,
+        error_model_columns: bool = False,
     ):
+        '''Table of the best template per object. With error_model_columns=True it also holds
+        m2lnl, logdet, nband and partial_coverage of the best template, and, after fit_like_eazy,
+        the cross-evaluations (bd_chi2, gal_chi2_bdweights, bd_chi2_eazyweights, gal_chi2_eazyweights,
+        their *_m2lnl, ez_chi2_best). Off by default, so existing catalogues keep their columns.'''
         best_template_libraries_names = np.array([self.get_template_name(i) for i in self.star_min_ix])
         best_library_names = best_template_libraries_names[:, 0]
         best_template_names = best_template_libraries_names[:, 1]
@@ -2353,6 +2599,18 @@ class StarFit:
 
         if self.catalogue_ids is not None:
             tab['input_id'] = self.catalogue_ids
+
+        if error_model_columns:
+            tab['m2lnl'] = self.star_min_m2lnl
+            tab['logdet'] = self.star_min_logdet
+            tab['nband'] = self.star_min_nband
+            tab['partial_coverage'] = self.star_min_partial
+            comp = getattr(self, 'eazy_comparison', None)
+            if comp is not None and len(comp['bd_chi2']) == len(tab):
+                for key in ('bd_chi2', 'bd_m2lnl', 'gal_chi2_bdweights', 'gal_m2lnl_bdweights',
+                            'bd_chi2_eazyweights', 'bd_m2lnl_eazyweights', 'gal_chi2_eazyweights',
+                            'gal_m2lnl_eazyweights', 'ez_chi2_best'):
+                    tab[key] = comp[key]
 
         meta = {
             "scaling_factor": self.default_scaling_factor,
@@ -2466,7 +2724,9 @@ class StarFit:
         if model_idx == -1:
             return "", ""
         else:
-            for library in self.libraries:
+            # idx_ranges holds the libraries of the last combined grid (libraries_to_fit), which can be
+            # a subset of self.libraries; looping over self.libraries raised KeyError in that case.
+            for library in self.idx_ranges:
                 if model_idx >= self.idx_ranges[library][0] and model_idx < self.idx_ranges[library][1]:
                     return library, self.template_names[library][model_idx - self.idx_ranges[library][0]]
 
@@ -2486,7 +2746,9 @@ class StarFit:
         table = Table.read(path, format='ascii.ecsv', delimiter=' ', names=['wav', 'flux_nu'], units=[u.AA, u.erg/(u.cm**2*u.s*u.Hz)])
         table['flux_njy'] = best_fit_coefficients * table['flux_nu'].to(u.nJy) * self.scaling_factors[library]
 
-        return table["wav"].to(wav_unit), table['flux_njy'].to(flux_unit)
+        # spectral_density so f_lambda (or any non-f_nu) flux units work, not just f_nu ones (2026-11-13)
+        return table["wav"].to(wav_unit), table['flux_njy'].to(
+            flux_unit, equivalencies=u.spectral_density(table['wav'].quantity))
 
 
     def plot_best_template(self, model_idx, input_idx, ax=None, wav_unit=u.micron, flux_unit=u.nJy, **kwargs):
@@ -2507,7 +2769,9 @@ class StarFit:
         if model_idx == -1:
             return {}
         else:
-            for library in self.libraries:
+            # idx_ranges holds the libraries of the last combined grid (libraries_to_fit), which can be
+            # a subset of self.libraries; looping over self.libraries raised KeyError in that case.
+            for library in self.idx_ranges:
                 if model_idx >= self.idx_ranges[library][0] and model_idx < self.idx_ranges[library][1]:
                     return {key: values[model_idx - self.idx_ranges[library][0]] for key, values in self.template_parameters[library].items()}
 
