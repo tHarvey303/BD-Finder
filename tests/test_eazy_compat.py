@@ -48,7 +48,7 @@ def synthetic(sf, library, bands, nobj=40, seed=1, snr=10.0, frac_neg=0.1):
     return flux, err
 
 
-def reference_chi2(sf, fnu, efnu, zp=None, sys_err=0.0, tef=None):
+def reference_chi2(sf, fnu, efnu, zp=None, sys_err=0.0, tef=None, allow_negative=False):
     """Independent chi2 / tnorm for the last fit_catalog call (inputs in the caller's band order)."""
     cols = sf.fit_input_columns
     f = np.asarray(fnu, float)[:, cols]
@@ -71,6 +71,8 @@ def reference_chi2(sf, fnu, efnu, zp=None, sys_err=0.0, tef=None):
     num = (w * d[:, None, :] * grid[None]).sum(-1)
     den = (w * grid[None] ** 2).sum(-1)
     a = num / den
+    if not allow_negative:
+        a = np.where(a < 0, 0.0, a)  # NaN stays NaN
     chi2 = (w * (d[:, None, :] - a[..., None] * grid[None]) ** 2).sum(-1)
     return chi2, a, w
 
@@ -92,9 +94,10 @@ def data(sf):
 
 @pytest.mark.skipif(not (os.path.exists(FITINPUT) and os.path.isdir(REFERENCE_SRC)),
                     reason='needs the bd_v3 fit input and the main BDFit checkout')
-def test_default_bit_identical_to_reference(tmp_path):
-    """fit_catalog with default arguments gives bit-identical outputs to the reference checkout on
-    5,000 rows of the bd_v3 CDFS tier-A fit input with EazyRunner.run_bdfit's libraries."""
+def test_unconstrained_bit_identical_to_reference(tmp_path):
+    """fit_catalog(allow_negative=True) gives bit-identical outputs to the reference checkout's defaults
+    (unconstrained normalisations, before 2026-12-02) on 5,000 rows of the bd_v3 CDFS tier-A fit input
+    with EazyRunner.run_bdfit's libraries."""
     runner = os.path.join(HERE, '_fit_runner.py')
     env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
     outs, procs = {}, []
@@ -126,6 +129,29 @@ def test_core_matches_independent_reference(sf, data):
     chi2, a, _ = reference_chi2(sf, flux, err, sys_err=0.05)
     np.testing.assert_allclose(sf.star_chi2, chi2, rtol=2e-5, atol=1e-4)
     np.testing.assert_allclose(sf.star_tnorm, a, rtol=2e-5)
+
+
+def test_nonnegative_normalisation_default(sf, data):
+    """By default tnorm >= 0; templates whose unconstrained fit is negative get tnorm 0 and the chi2 of
+    a zero model; the others are unchanged."""
+    flux, err = data
+    flux = flux.copy()
+    flux[1:4] = -np.abs(flux[1:4])  # objects whose unconstrained fits are negative for most templates
+    sf.fit_catalog(fnu=flux * u.nJy, efnu=err * u.nJy, bands=list(BANDS), allow_negative=True)
+    a_free = np.array(sf.star_tnorm, float)
+    chi2_free = np.array(sf.star_chi2, float)
+    assert (a_free < 0).any()
+    sf.fit_catalog(fnu=flux * u.nJy, efnu=err * u.nJy, bands=list(BANDS))
+    a, chi2 = np.array(sf.star_tnorm, float), np.array(sf.star_chi2, float)
+    assert np.nanmin(a) >= 0
+    pos = a_free >= 0
+    np.testing.assert_array_equal(a[pos], a_free[pos])
+    np.testing.assert_array_equal(chi2[pos], chi2_free[pos])
+    ref_chi2, ref_a, w = reference_chi2(sf, flux, err)
+    np.testing.assert_allclose(chi2, ref_chi2, rtol=2e-5, atol=1e-4)
+    assert np.all(a[~pos & np.isfinite(a_free)] == 0)
+    # a zero model is never better than the best positive fit, so star_min_chi2 can only rise
+    assert np.all(sf.star_min_chi2 >= np.nanmin(chi2_free, axis=1) - 1e-3)
 
 
 def test_subset_equals_full_fit(sf, data):
@@ -190,6 +216,7 @@ def test_legacy_fit_lsq(sf, data):
     w = ok / var
     d = np.where(ok, f, 0)
     a = (w * d) @ grid.T / (w @ (grid.T ** 2))
+    a = np.where(a < 0, 0.0, a)  # non-negative normalisations (default)
     chi2 = ((d[:, None, :] - a[..., None] * grid[None]) ** 2 * w[:, None, :]).sum(-1)
     np.testing.assert_allclose(res['star_chi2'], chi2, rtol=2e-5, atol=1e-4)
     sub = sf._fit_lsq(sf.reduced_template_grid, sys_err=0.1, subset=np.array([1, 2]))

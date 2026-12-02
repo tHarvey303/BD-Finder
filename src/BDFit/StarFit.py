@@ -1689,7 +1689,7 @@ class StarFit:
         return self._fit_lsq_mask(template_grid, filter_mask=None, subset=subset, sys_err=sys_err)
 
     def _fit_lsq_mask(self, template_grid, filter_mask=None, subset=None, sys_err=None, apply_extcorr=False,
-                      template_err=None, require_full_coverage=False):
+                      template_err=None, require_full_coverage=False, allow_negative=False):
         '''Least-squares normalisation and chi2 of every template for every object.
 
         Uses self.fnu, self.efnu, self.ok_data and self.zp as set by fit_catalog. The fitted data are
@@ -1705,6 +1705,10 @@ class StarFit:
 
         ``subset`` selects objects (rows), not templates. Results for a subset are returned but not
         stored on the instance.
+
+        Normalisations are non-negative by default: a template whose least-squares normalisation is
+        negative is set to 0 (the constrained optimum for a single template), so its chi2 is that of
+        a zero model. ``allow_negative=True`` restores the unconstrained fit.
         '''
         sys_err = sys_err or 0.0
         star_flux = np.array(template_grid).T
@@ -1769,6 +1773,9 @@ class StarFit:
             valid_den = den_i > 0
             star_tnorm_i = np.full(den_i.shape, np.nan)
             star_tnorm_i[valid_den] = num_i[valid_den] / den_i[valid_den]
+            if not allow_negative:
+                # a dwarf cannot have negative flux: clip to the constrained optimum (NaN stays NaN)
+                star_tnorm_i[star_tnorm_i < 0] = 0.0
 
             if np.isnan(star_tnorm_i).all():
                 star_chi2[:, i] = np.nan
@@ -1903,7 +1910,8 @@ class StarFit:
                 min_pc_err=0.0,
                 min_pc_err_mode='floor',
                 template_err=None,
-                require_full_coverage=False):
+                require_full_coverage=False,
+                allow_negative=False):
         '''
         Photometry function should be a function that returns the fluxes and flux errors to be fit. Or directly provide the fluxes and errors.
 
@@ -1970,6 +1978,10 @@ class StarFit:
             If True, a template whose wavelength range does not cover every band in which an object
             has data gets chi2 = NaN (and tnorm = NaN) for that object, instead of being fitted on
             the covered bands only. The default is False.
+        allow_negative : bool, optional
+            If False (the default), template normalisations are constrained to be >= 0: a template
+            whose unconstrained fit is negative gets tnorm = 0 and the chi2 of a zero model. True
+            gives the unconstrained least-squares fit (the behaviour before 2026-12-02).
 
         Returns
         -------
@@ -2186,7 +2198,8 @@ class StarFit:
         self.template_err = tef
 
         fit_results = self._fit_lsq_mask(self.reduced_template_grid, filter_mask=total_filter_mask, subset=subset, sys_err=sys_err,
-                                         template_err=tef, require_full_coverage=require_full_coverage)
+                                         template_err=tef, require_full_coverage=require_full_coverage,
+                                         allow_negative=allow_negative)
 
         if dump_fit_results:
             keys_to_dump = ['fnu', 'efnu', 'zp', 'ok_data', 'nusefilt', 'bands_to_fit', 'catalogue_ids', 'mask']

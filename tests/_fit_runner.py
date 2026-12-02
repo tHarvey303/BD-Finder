@@ -40,7 +40,11 @@ def load(fitinput, nrows):
 if __name__ == "__main__":
     fnu, efnu, ids = load(fitinput, nrows)
     sf = SF.StarFit(libraries=LIBRARIES, library_path=library_path)
-    sf.fit_catalog(fnu=fnu, efnu=efnu, bands=[b for _, b in COLUMNS], catalogue_ids=ids)
+    kw = {}
+    import inspect  # noqa: E402
+    if 'allow_negative' in inspect.signature(sf.fit_catalog).parameters:
+        kw['allow_negative'] = True  # compare against the old unconstrained behaviour
+    sf.fit_catalog(fnu=fnu, efnu=efnu, bands=[b for _, b in COLUMNS], catalogue_ids=ids, **kw)
     names = np.array(["/".join(sf.get_template_name(int(i))) for i in sf.star_min_ix])
     np.savez(out, star_chi2=sf.star_chi2, star_tnorm=sf.star_tnorm, star_min_ix=sf.star_min_ix,
              star_min_chi2=sf.star_min_chi2, star_min_chinu=sf.star_min_chinu, best_name=names,

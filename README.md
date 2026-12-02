@@ -54,6 +54,11 @@ object by least squares with one free normalisation per template, and stores `st
 (NOBJ, NSTAR), `star_min_ix`, `star_min_chi2` and `star_min_chinu`. Bands outside a template's
 wavelength range get zero weight for that template (`flux_below_template_range_behaviour`).
 
+Normalisations are non-negative: a template whose least-squares normalisation would be negative gets
+`tnorm = 0` and the chi2 of a zero model, since a dwarf cannot have negative flux. This changes the
+best template only for objects whose best fit had a negative normalisation (typically low S/N sources);
+every other object is unchanged. `allow_negative=True` gives the old unconstrained fit.
+
 The error model follows eazy-py. The fitted data are `fnu*zp` and the variance of band i is
 `zp_i^2 * (efnu_i^2 + (sys_err*max(fnu_i, 0))^2 + (tef_i*max(fnu_i, 0))^2)`, with these keyword
 arguments, all off by default:
