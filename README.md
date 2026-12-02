@@ -109,3 +109,142 @@ dchi2 = res['bd_chi2'] - res['gal_chi2_bdweights']      # same weights for both 
 checkout, each fix and option against an independent calculation, and the EAZY adapter against
 `EazyRunner.run_bdfit` and `ez.chi2_best` (the last two need the Euclid scripts and data).
 
+
+## Empirical ultracool-dwarf libraries
+
+Besides the model atmospheres, BDFit ships two empirical ultracool-dwarf (UCD) template libraries. Each
+template is one observed dwarf. They were built for the Euclid Deep Field brown-dwarf work because model
+grids get real dwarf colours wrong: Bobcat is ~0.9 mag too bright in Euclid VIS, model J-H is too blue,
+and model [3.6]-[4.5] is 0.5-1.2 mag too red at the L/T transition.
+
+| library | templates | types |
+|---|---|---|
+| `empirical_ucd_v3_synth_raw` | 151 field dwarfs | M6-Y1 |
+| `empirical_ucd_sd_v3_synth_raw` | 42 subdwarfs: 17 sd, 13 d/sd, 11 esd, 1 usd | M6-T8 |
+
+The names are those of the v3 "raw" build used by the Euclid analysis. The photometry grids in `models/`
+are identical to the grids that analysis reads.
+
+**Sources** (data only; full provenance per template in `models/<library>/<library>_provenance.ecsv`):
+- SpeX Prism Library spectra, 0.65-2.5 um, from the SPLAT data directory (104 field, 23 subdwarf
+  templates). These are the Kirkpatrick+10 / Burgasser+06 dwarf standards, the d/sd, sd and esd
+  standards, and up to four more dwarfs per subtype.
+- JWST/NIRSpec PRISM spectra: MAST level-3 fixed-slit spectra of benchmark companions from GO 3670 and
+  GO 4668 (19 field, 14 subdwarf), and the spectral standards of Pritchard et al. 2026 (RNAAS 10, 144) in
+  their DAWN JWST Archive v4 extractions (6 field, 5 subdwarf).
+- Beiler et al. 2024 (ApJ 973, 107) NIRSpec + MIRI spectra of T8-Y1 dwarfs (22 field templates;
+  Zenodo 14976898).
+- Absolute scale: the object's own parallax where available, otherwise the Sanghi et al. 2024 M_JE(SpT)
+  relation (26 of the 42 subdwarfs use the field relation).
+- Outside each spectrum's coverage the template is extended. Redward of SpeX (2.5-5.2 um) the donor is a
+  measured spectrum: IRTF Spectral Library composites of Gl 406, VB 8 and VB 10 for M6, M7 and M8 (to
+  4.1 um, beyond that the shape of the NEXUS M7 spectrum 5105_8738); the GO 3670 fixed-slit spectrum of
+  HD 89744 B for M9 and L0, LSPM J0632+5053 B for L1, and the nearest-type GO 3670 / GO 4668 / Beiler+24
+  / DAWN JWST Archive spectrum from L2 to T9. Subdwarfs prefer a donor of the same metallicity class.
+  Blueward of 0.65 um the extension is ATMO2020, Sonora Bobcat or PHOENIX by Teff.
+- The M7 template from NEXUS (5105_8738) has its 2.25-5.2 um part recalibrated to its own NEXUS
+  photometry (+0.244 mag at F356W, +0.218 at F444W).
+
+**No ties.** The templates are synthetic photometry of the spectra, with no correction towards an
+observed colour locus, no VIS anchor and no IRAC tie. A check of the Euclid Q1 dwarf types behind the
+observed colour locus showed that the assigned types are biased late and that the DAWN IRAC catalogue
+carries its own point-source losses, so a template tie to either would build those errors into the
+templates (Euclid analysis report `docs/reports/2026-11-13_irac_nircam/DR1_LOCUS_TYPECHECK.md`). The
+meta columns that record ties (`locus_*`, `irac_tie_*`, `irac_recal_*`, `vis_corr_mag`) are zero for
+every template.
+
+**Flux convention.** A template stores F_nu(10 pc) / (R_ref / 10 pc)^2, with R_ref = 0.1 Rsun (grid
+attribute `r_ref_rsun`). The observed flux at distance d is `template_grid / scale * (R_ref / d)^2`. A
+fitted normalisation `norm` therefore gives the distance through the template's own absolute
+magnitude: `d = R_ref / sqrt(norm * scale)`. R_ref is a bookkeeping constant, not a physical radius. The
+spectra in `models/<library>/spectra/*.ecsv` hold wav in Angstrom and flux_nu in erg/s/cm2/Hz on this
+scale, with the template meta in the ECSV header.
+
+**Meta columns** (`StarFit.template_parameters[library]` and `meta/` in the grid):
+
+| column | meaning |
+|---|---|
+| `temp` | Teff from SpT: Filippazzo+15 for M6-T9, Kirkpatrick+21 for Y |
+| `log_g` | 5.0 (dummy) |
+| `met` | '0.0' for field dwarfs, 'sd' for subdwarfs |
+| `co` | '' |
+| `spt` | numeric SpT: M6 = 6, L0 = 10, T0 = 20, Y0 = 30 |
+| `spt_str` | type string; subdwarfs prefixed d/sd, sd, esd or usd |
+| `subclass` | field, d/sd, sd, esd or usd |
+| `source`, `object_name` | origin of the spectrum |
+| `quality`, `quality_snr` | A/B/C grade from the median S/N over 1.0-1.7 um, and that S/N |
+| `abs_mag_Y`, `abs_mag_J`, `abs_mag_H`, `abs_mag_IE` | Euclid AB absolute magnitudes at 10 pc |
+| `coverage_min_um`, `coverage_max_um` | empirical wavelength coverage |
+| `extended_blue`, `extended_red` | whether the spectrum was extended outside that coverage |
+| `ext_blue_source`, `ext_red_source` | what was used for each extension |
+| `scale_source` | how the absolute scale was set |
+| `vis_corr_mag`, `irac_recal_dch1/2`, `locus_tied`, `locus_dYJ/dJH/dIH`, `irac_tied`, `irac_tie_dch1/2` | tie bookkeeping, all zero |
+| `r_ref_rsun` | R_ref in Rsun |
+
+**Loading and fitting.** The empirical libraries are not in the default `StarFit` library list; ask for
+them by name.
+
+```python
+from BDFit import StarFit
+sf = StarFit(libraries=['empirical_ucd_v3_synth_raw', 'empirical_ucd_sd_v3_synth_raw'])
+sf.fit_catalog(fnu=fnu, efnu=efnu, bands=bands)    # astropy Quantities, as for the model libraries
+ix = sf.star_min_ix[0]
+phys = sf.get_physical_params(ix, sf.star_tnorm[0, ix])
+```
+
+- For these libraries `get_physical_params` returns `distance`, `spt`, `spt_str`, `met`, `template`,
+  `abs_mag_Y/J/H` and the implied `app_mag_H`. `mass` and `radius` are `None`.
+- `sf.empirical_ucd_summary(library='empirical_ucd_v3_synth_raw', distance_prior='none'|'volume',
+  d_max_pc=None)` is optional (the field library is the default). It returns, per object: the best
+  template, best SpT and distance; the SpT range within Δχ²; the weighted mean and std of SpT; the
+  median distance; and a template-marginalised χ².
+- Only the spectra and the photometry grids ship. The resampled spectra that `load_SED` and the
+  plotting functions read are made from the shipped spectra on first use.
+
+**Euclid VIS.** Euclid I_E (0.55-0.92 um) always contains a model piece: SpeX starts at 0.65 um and JWST
+PRISM at 0.65-1.0 um, although the model part carries only 2-14 % of I_E. The templates give the raw
+synthetic I_E of the spectra, which reproduces Pan-STARRS z-y to within 0.04 mag at M7-L2. Observed
+Euclid I_E - Y_E colours of dwarfs can differ from these by a few tenths of a magnitude depending on
+spectral class, so for Euclid photometry consider adding a per-class offset to the template I_E - H_E,
+measured on your own benchmark sample.
+
+**IRAC.** IRAC.I1 / IRAC.I2 are synthetic photometry of the spectra on the standard Spitzer system. The
+templates carry no catalogue-specific correction. Catalogue effects such as the DAWN IRAC point-source
+losses belong on the data side: fit the catalogue flux against a reference (for example NIRCam F356W /
+F444W) as I = kR + c and correct the catalogue, not the templates.
+
+**Caveats.**
+- Three JWST spectra from the DAWN JWST Archive, T3 (1747_676), T5 (1180_39095) and T7 (4233_944743), are
+  0.33-0.79 mag too blue in H-[3.6] against field dwarfs of their type. They are templates and the
+  2.5-5.2 um donors of the SpeX templates at those types. Replacing them did not improve the
+  library consistently, so they are kept.
+- The T8 template 5105_13038 (DAWN JWST Archive) is 0.46 mag too bright at F356W against its own NEXUS
+  NIRCam photometry (relative to F150W).
+- Synthetic [3.6]-[4.5] is about 0.2 mag redder than Spitzer photometry for T dwarfs.
+- The Sanghi et al. 2024 M_JE(SpT) relation is 0.2-0.4 mag too bright at L6.5-L9 against its own
+  parallax sample, so templates of those types scaled by the relation give distances 10-20 % too large.
+- In a leave-one-out typing test on Euclid VIS + NISP colours, L0-L4.5 types scatter by 1.58 subtypes
+  (rms), worse than the 1.26 of the earlier, VIS-anchored build. The cause has not been found. At M6-M9.5
+  the scatter is 0.65 subtypes.
+- Subdwarfs are sparse beyond L7. Bands extending beyond 5.2 um (F560W, F770W) hold partial values;
+  StarFit masks them by template range.
+
+**Rebuilding.** The spectra are produced by `bd_v2/templates_v3/build_empirical_templates_v3.py --fs-prism
+--v3 --variants raw`, which lives in the Euclid analysis scripts, not in this repository; it writes
+`templates_v3/pkg_models/<library>/spectra/` and the provenance tables. To rebuild the grids here from the
+shipped spectra, delete `models/<library>_photometry_grid.hdf5` and `models/<library>/resampled/`, then
+instantiate `StarFit(libraries=[...])`. This resamples the spectra, rewrites `models/<library>.param`
+and runs `build_template_grid`; the result matches the shipped grids to better than 1e-4 mag (VISTA
+bands to 1e-3 mag, from small differences in the SVO VISTA curves).
+
+The `.param` reader in `build_template_grid` (`Table.read(..., format='ascii', names=['path'])`)
+consumes the first line as a header row, so every model library has one template fewer than its `.param`
+file lists. The empirical `.param` files start with a `path` header line to avoid this; all 151 + 42
+templates load. The model libraries are not changed.
+
+**Test.** `pytest tests/test_empirical_ucd.py` checks that both libraries load with 151 and 42 templates,
+their meta and `r_ref_rsun`; that the `.param` files, provenance tables and grids list the same templates;
+that the grids equal the Euclid analysis grid where that file is on disk; that all tie columns are zero;
+that noise-free photometry of every template is fitted back to that template with χ² ~ 0 and the input
+distance; `empirical_ucd_summary()` and `load_SED`; and that rebuilding from the shipped spectra
+reproduces the grids.
