@@ -1,6 +1,10 @@
 results/*
 candidates/*
 hainline/*
+# raw Sonora model downloads and resampled spectra (tens of GB)
+/sonora/
+/sonora_data/
+/sonora_model/
 *.fits
 __pycache__/*
 filters/*
@@ -185,13 +189,15 @@ examples/cloudy/data/*
 
 # Apple specific nonsense
 *.DS_Store
-models/*/
-!models/*.*
-src/BDFit/filters/*
-models/sonora_bobcat
-models/sonora_cholla
-models/sonora_elf_owl
-models/sonora_diamondback
-models/low-z
+
+# Model libraries. Everything under models/ stays local: downloaded spectra (Zenodo),
+# locally built libraries (empirical_ucd*, PHOENIX_HiRes) and their per-library
+# directories. The compiled photometry grids and .param files that the package ships
+# are tracked explicitly; add a new one with `git add -f models/<lib>.param
+# models/<lib>_photometry_grid.hdf5`.
 models/*
-models/low-z/
+src/BDFit/filters/*
+
+# Backup copies of edited sources
+*.bak
+*.bak_*
