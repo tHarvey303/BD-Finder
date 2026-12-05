@@ -194,3 +194,6 @@ models/sonora_diamondback
 models/low-z
 models/*
 models/low-z/
+
+# Written by setuptools_scm at build/install time (pyproject [tool.setuptools_scm] version_file)
+src/BDFit/_version.py
