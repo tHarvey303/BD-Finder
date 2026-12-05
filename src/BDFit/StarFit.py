@@ -34,6 +34,9 @@ from tqdm import tqdm
 
 warnings.simplefilter('ignore', category=AstropyWarning)
 
+# np.trapz was renamed np.trapezoid in numpy 2.0
+_trapezoid = getattr(np, 'trapezoid', None) or np.trapz
+
 
 # Path to download models - currently supports Sonora Bobcat, Cholla, Elf Owl, Diamondback and the Low-Z models
 file_urls={'sonora_bobcat':["https://zenodo.org/records/5063476/files/spectra_m+0.0.tar.gz?download=1", "https://zenodo.org/records/5063476/files/spectra_m+0.5.tar.gz?download=1", "https://zenodo.org/records/5063476/files/spectra_m-0.5.tar.gz?download=1", "https://zenodo.org/records/5063476/files/spectra_m+0.0_co1.5_g1000nc.tar.gz?download=1", "https://zenodo.org/records/5063476/files/spectra_m+0.0_co0.5_g1000nc.tar.gz?download=1"],
@@ -832,53 +835,78 @@ class StarFit:
                 os.system(f'chmod -R 777 {out_dir}/')
 
     def _convolve_sed(self, mags, wavs_um, filters, input='mag'):
+        '''
+        Band-averaged photometry of an SED through each of ``filters``.
+
+        Parameters
+        ----------
+        mags : Quantity or Column
+            The SED as f_nu (``input='flux'``; any flux density per unit frequency, e.g. nJy) or as
+            AB magnitudes (``input='mag'``).
+        wavs_um : Quantity, Column or array
+            Wavelengths of the SED samples (micron if no unit is attached).
+        filters : list of str
+            Band names (keys of ``self.transmission_profiles``).
+        input : str
+            'flux' or 'mag'; the output is returned in the same form (flux in the unit of ``mags``).
+
+        The filter curves are treated as photon-counting responses T(lambda), and the band average
+        of f_nu is the photon-counting AB convention (Fukugita et al. 1996; as used by eazy, synphot
+        and SVO for photon counters):
+
+            <f_nu> = int T(lambda) f_nu(lambda) dlambda / lambda  /  int T(lambda) dlambda / lambda
+
+        which is equivalent to <f_lambda> = int T f_lambda lambda dlambda / int T lambda dlambda
+        converted to f_nu at the filter pivot wavelength. Versions before 0.2.0 applied the f_lambda
+        weight (T * lambda) to f_nu, which biased the photometry of non-flat SEDs.
+
+        The numerator is integrated over the SED samples inside the filter and the denominator over
+        the whole filter curve, so an SED that covers only part of a band is treated as zero outside
+        its wavelength range (consistent with ``flux_below_template_range_behaviour='zero'`` in
+        ``fit_catalog``). Bands with no overlap give zero flux (or 99 mag).
+        '''
 
         self._fetch_transmission_bandpasses()
 
-        mask = np.isfinite(mags) & np.isfinite(wavs_um)
-        len_wav = len(wavs_um)
-        mags = mags[mask]
-        wavs_um = wavs_um[mask]
+        out_unit = mags.unit if input == 'flux' else u.ABmag
+        # Plain floats from here on: f_nu in Jy, wavelength in micron.
+        fnu = np.asarray(mags.to(u.Jy).value, dtype=float)
+        wav_sed = np.asarray(u.Quantity(wavs_um, u.um).to_value(u.um), dtype=float)
 
-        if isinstance(wavs_um[0], float):
-            wavs_um = [i * u.um for i in wavs_um]
+        mask = np.isfinite(fnu) & np.isfinite(wav_sed)
+        fnu = fnu[mask]
+        wav_sed = wav_sed[mask]
+        order = np.argsort(wav_sed)
+        fnu = fnu[order]
+        wav_sed = wav_sed[order]
 
         mag_band = []
         for filt in filters:
-            unit= u.Angstrom
             wav, trans = self.transmission_profiles[filt]
+            wav = np.asarray(wav, dtype=float) * 1e-4  # Angstrom -> micron
+            trans = np.asarray(trans, dtype=float)
+            order = np.argsort(wav)
+            wav = wav[order]
+            trans = trans[order]
 
-            wav = wav * unit
-            wav = wav.to('micron')
+            in_band = (wav_sed < wav[-1]) & (wav_sed > wav[0])
 
-            trap_object = lambda x: np.interp(x, wav, trans)
-            max_wav = np.max(wav)
-            min_wav = np.min(wav)
-
-            #print('Filter min_wav, max_wav', filt, min_wav, max_wav)
-
-            mask = (wavs_um < max_wav) & (wavs_um > min_wav)
-            wavs_um_loop = wavs_um[mask]
-            mags_loop = mags[mask]
-
-            if len(wavs_um_loop) == 0:
-                #print(f'Warning! No overlap between filter {filt} and SED. Filling with 99')
+            if not np.any(in_band):
+                # No overlap between filter and SED.
                 if input == 'flux':
-                    mag_bd = 0*mags.unit
+                    mag_bd = 0 * out_unit
                 elif input == 'mag':
-                    mag_bd = 99*u.ABmag
+                    mag_bd = 99 * u.ABmag
             else:
-                fluxes = mags_loop.to(u.Jy)
-                trans_ob = trap_object(wavs_um_loop)
-                # Photon counting convention : flambda = int(transmission * flux * lambda) / int(transmission * lambda)
-                trans_int = np.trapz(trans*wav, wav)
-                #print(trans_ob*fluxes, wavs_um_loop)
-                top_int = np.trapz(trans_ob * fluxes * wavs_um_loop, wavs_um_loop)
-                #print(top_int)
-                flux = top_int / trans_int
+                wav_loop = wav_sed[in_band]
+                trans_loop = np.interp(wav_loop, wav, trans)
+                # Photon-counting AB convention: <f_nu> = int(T f_nu / lambda) / int(T / lambda)
+                trans_int = _trapezoid(trans / wav, wav)
+                top_int = _trapezoid(trans_loop * fnu[in_band] / wav_loop, wav_loop)
+                flux = (top_int / trans_int) * u.Jy
 
                 if input == 'flux':
-                    mag_bd = flux.to(mags.unit)
+                    mag_bd = flux.to(out_unit)
                 elif input == 'mag':
                     mag_bd = flux.to(u.ABmag)
 
