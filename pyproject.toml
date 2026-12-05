@@ -74,6 +74,7 @@ dependencies = [
   "tqdm",
   "requests",
   "pandas",
+  "spectres",
 ]
 
 # Optional dependencies for specific use cases
