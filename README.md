@@ -26,6 +26,18 @@ An optional PHOENIX synthetic stellar (not sub-stellar) library is also supporte
 
 Please cite all fitted model papers and repositories DOIs if you use this code, this would not be possible without the hard work of the authors of these models.
 
+## Changelog
+
+**v0.2.0 (December 2026): synthetic photometry fix; regenerate any photometry made with earlier versions.**
+Before this release `_convolve_sed` averaged f_nu with the f_lambda photon-counting weight T(λ)·λ instead of
+T(λ)/λ, so every photometry grid built by BDFit (including the grids shipped in `models/`) and every fit or
+colour derived from them was biased. The bias depends on the SED slope and the filter width: flat-f_nu SEDs
+are unaffected, medium bands moved by less than ~0.05 mag, and broad bands by 0.1-0.5 mag for brown-dwarf
+templates (median shifts: Euclid VIS +0.3 to +0.45 mag, HST/HSC/MegaCam optical bands +0.1 to +0.3 mag,
+NISP H -0.1 mag, NIRCam F356W and IRAC 3.6 um +0.1 mag; stellar PHOENIX templates mostly < 0.04 mag).
+Because the shift differs between bands, colours (e.g. VIS - H by ~0.5 mag) and fitted parameters changed too.
+The grids in `models/` were regenerated with the fixed code (same templates, bands and file format).
+
 ## Installation
 
 Clone this repository into a folder, and then do pip install . to install. 
