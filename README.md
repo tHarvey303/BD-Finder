@@ -28,6 +28,30 @@ Please cite all fitted model papers and repositories DOIs if you use this code, 
 
 ## Changelog
 
+**v0.3.0 (December 2026): consolidated branches, empirical UCD libraries, chi2_nu and fitting changes.**
+- Consolidates the `empirical-ucd-templates` branch and the unpublished `eazy-compat` / `ucd-v3` work
+  into `main`. The fix on `copilot/fix-brown-dwarf-template-issue` (band order in `fit_catalog`) was
+  already on `main`; `tests/test_band_order.py` now covers it.
+- New empirical ultracool-dwarf libraries `empirical_ucd_v3_synth_raw` (151 field dwarfs, M6-Y1) and
+  `empirical_ucd_sd_v3_synth_raw` (42 subdwarfs), opt-in by name; see the section below. Their grids
+  were built with the fixed (v0.2.0) convolution: compared with the grids built with the old weight,
+  VIS is +0.44 mag (median), optical broad bands +0.1 to +0.23 mag (g bands -0.14), NISP and IRAC
+  within ±0.04 mag, MIRI F560W -0.21 mag.
+- `star_min_chinu`: the degrees of freedom are now the bands that carried weight in the best fit
+  (data present and covered by the template) minus one. Before, every band the template did not
+  cover was subtracted from `nusefilt - 1`, even where the object had no data, so chi2_nu was too
+  large for partially covered templates. `star_chi2`, `star_tnorm` and the best template are unchanged.
+- Normalisations are non-negative by default (`allow_negative=True` restores the old fit). This
+  changes the best template only for objects whose best fit had a negative normalisation.
+- EAZY-compatible error model (`zp`, `sys_err` on positive fluxes, `min_pc_err`, `template_err`,
+  `require_full_coverage`), `fit_like_eazy`, and fixes to `_fit_lsq`, `subset=` fits, unknown bands in
+  the middle of `bands`, and `get_template_name` with a subset of libraries; see "Fitting and the
+  error model". Defaults are bit-identical apart from the two changes above.
+- Optional `PHOENIX_HiRes` library definition (Husser+2013 HiRes, 0.05-5.5 um; not shipped).
+- `src/BDFit/_version.py` is no longer tracked: setuptools_scm writes it at build/install time, so
+  an install from a tag reports exactly that version (`BDFit.__version__`). `spectres` is now a
+  declared dependency.
+
 **v0.2.0 (December 2026): synthetic photometry fix; regenerate any photometry made with earlier versions.**
 Before this release `_convolve_sed` averaged f_nu with the f_lambda photon-counting weight T(λ)·λ instead of
 T(λ)/λ, so every photometry grid built by BDFit (including the grids shipped in `models/`) and every fit or
