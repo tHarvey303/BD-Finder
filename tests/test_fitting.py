@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from BDFit import StarFit, find_bands, provide_phot
 from astropy.table import Table
@@ -90,8 +92,15 @@ def test_running():
     error = UNCOVER_BD1[:,1]
 
     s.fit_catalog(fnu=flux, efnu=error, bands=[band.upper() for band in bands])
+    assert np.isfinite(s.star_min_chi2[0])
 
+    # plot_fit reads the resampled spectrum of the best template, which is made from the raw
+    # model downloads (tens of GB) and does not ship with the repository.
+    library, name = s.get_template_name(int(s.star_min_ix[0]))
+    resampled = os.path.join(s.library_path, library, 'resampled', name)
+    if not os.path.exists(resampled):
+        pytest.skip(f'needs the resampled {library} spectra ({resampled} not found)')
+
+    import matplotlib
+    matplotlib.use('Agg')
     s.plot_fit(idx=0, flux_unit=u.nJy)
-
-
-
